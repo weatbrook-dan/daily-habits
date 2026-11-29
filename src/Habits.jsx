@@ -1,0 +1,367 @@
+import { useEffect, useRef, useState } from 'react'
+import { supabase } from './supabase'
+import { addDays, dayKey, dayLabel, shortDate, todayKey } from './dates'
+import { WINDOWS, checkKey, habitStats } from './stats'
+import HabitForm from './HabitForm'
+import HabitRow, { Percent } from './HabitRow'
+import ShareApp from './ShareApp'
+
+// The ways the active list can be sorted.
+const SORTS = [
+  { key: 'name', label: 'Name' },
+  { key: 'times', label: 'Times per day' },
+  { key: 'progress', label: 'Progress that day' },
+  { key: 'percent', label: 'Percent complete' },
+  { key: 'start', label: 'Date started' },
+]
+
+// How far back you can go to fix a missed check-off.
+const MAX_DAYS_BACK = 30
+
+// The calendar day a habit was moved to History.
+const stoppedDay = (habit, today) =>
+  habit.deactivated_at ? dayKey(new Date(habit.deactivated_at)) : today
+
+// Remembers small choices (sort order, percentage window) on this phone/computer.
+function useSaved(name, initial) {
+  const [value, setValue] = useState(() => localStorage.getItem(name) ?? initial)
+  useEffect(() => localStorage.setItem(name, value), [name, value])
+  return [value, setValue]
+}
+
+export default function Habits({ session }) {
+  const [habits, setHabits] = useState([])
+  const [checks, setChecks] = useState({})
+  const [loading, setLoading] = useState(true)
+  const [message, setMessage] = useState('')
+  const [today, setToday] = useState(todayKey())
+  const [daysBack, setDaysBack] = useState(0)
+  const [sortBy, setSortBy] = useSaved('habits.sortBy', 'name')
+  const [sortDir, setSortDir] = useSaved('habits.sortDir', 'asc')
+  const [windowKey, setWindowKey] = useSaved('habits.window', '7')
+  const [adding, setAdding] = useState(false)
+
+  // Check-off saves for the same habit and day go one at a time, newest value last,
+  // so quick taps can't arrive out of order.
+  const saveQueue = useRef({})
+  const latest = useRef({})
+
+  // Notice when the day changes (for example, the app stays open past midnight).
+  useEffect(() => {
+    const tick = () => setToday(todayKey())
+    const timer = setInterval(tick, 60_000)
+    document.addEventListener('visibilitychange', tick)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', tick)
+    }
+  }, [])
+
+  useEffect(() => {
+    let cancelled = false
+    async function load() {
+      const { data: rows, error } = await supabase
+        .from('habits')
+        .select('*')
+        .order('created_at')
+      if (cancelled) return
+      if (error) {
+        setMessage(error.message)
+        setLoading(false)
+        return
+      }
+
+      // The database hands back at most 1000 check-offs at a time, so ask in pages.
+      const found = {}
+      for (let from = 0; ; from += 1000) {
+        const { data, error: checkError } = await supabase
+          .from('habit_checks')
+          .select('habit_id, day, count')
+          .order('habit_id')
+          .order('day')
+          .range(from, from + 999)
+        if (cancelled) return
+        if (checkError) {
+          setMessage(checkError.message)
+          break
+        }
+        for (const c of data) found[checkKey(c.habit_id, c.day)] = c.count
+        if (data.length < 1000) break
+      }
+      setHabits(rows)
+      setChecks(found)
+      setLoading(false)
+    }
+    load()
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  const viewDay = addDays(today, -daysBack)
+  const windowLabel = WINDOWS.find((w) => w.key === windowKey)?.label ?? ''
+
+  async function addHabit({ name, times_per_day }) {
+    const { data, error } = await supabase
+      .from('habits')
+      .insert({ name, times_per_day, start_day: today })
+      .select()
+      .single()
+    if (error) return error.message
+    setHabits((list) => [...list, data])
+    setAdding(false)
+    return ''
+  }
+
+  async function updateHabit(id, changes) {
+    const { data, error } = await supabase
+      .from('habits')
+      .update(changes)
+      .eq('id', id)
+      .select()
+      .single()
+    if (error) return error.message
+    setHabits((list) => list.map((h) => (h.id === id ? data : h)))
+    return ''
+  }
+
+  async function stopTracking(habit) {
+    const problem = await updateHabit(habit.id, {
+      active: false,
+      deactivated_at: new Date().toISOString(),
+    })
+    setMessage(problem)
+  }
+
+  async function startTracking(habit) {
+    const problem = await updateHabit(habit.id, { active: true, deactivated_at: null })
+    setMessage(problem)
+  }
+
+  async function deleteForever(habit) {
+    const sure = window.confirm(
+      `Delete "${habit.name}" and all of its history for good? This can't be undone.`,
+    )
+    if (!sure) return
+    const { error } = await supabase.from('habits').delete().eq('id', habit.id)
+    if (error) return setMessage(error.message)
+    setHabits((list) => list.filter((h) => h.id !== habit.id))
+    setMessage('')
+  }
+
+  function setCount(habit, day, wanted) {
+    const count = Math.max(0, Math.min(wanted, habit.times_per_day))
+    const key = checkKey(habit.id, day)
+    const before = checks[key] ?? 0
+    // Show the change right away, then save it.
+    setChecks((all) => ({ ...all, [key]: count }))
+    latest.current[key] = count
+    const previous = saveQueue.current[key] ?? Promise.resolve()
+    saveQueue.current[key] = previous.then(async () => {
+      if (latest.current[key] !== count) return // a newer tap will save instead
+      const { error } = await supabase
+        .from('habit_checks')
+        .upsert({ habit_id: habit.id, day, count, updated_at: new Date().toISOString() })
+      if (error && latest.current[key] === count) {
+        setChecks((all) => ({ ...all, [key]: before }))
+        setMessage(`Couldn't save that check-off: ${error.message}`)
+      }
+    })
+  }
+
+  async function signOut() {
+    await supabase.auth.signOut()
+  }
+
+  // Work out each habit's numbers, then sort the active list.
+  const withStats = habits.map((habit) => {
+    const endDay = habit.active ? today : stoppedDay(habit, today)
+    const stats = habitStats(habit, checks, habit.active ? windowKey : 'all', endDay)
+    const count = checks[checkKey(habit.id, viewDay)] ?? 0
+    return { habit, stats, count }
+  })
+
+  const sortValue = {
+    name: (x) => x.habit.name.toLowerCase(),
+    times: (x) => x.habit.times_per_day,
+    progress: (x) => Math.min(x.count, x.habit.times_per_day) / x.habit.times_per_day,
+    percent: (x) => x.stats.percent ?? -1,
+    start: (x) => x.habit.start_day,
+  }[sortBy] ?? ((x) => x.habit.name.toLowerCase())
+
+  const active = withStats
+    .filter((x) => x.habit.active)
+    .sort((a, b) => {
+      const va = sortValue(a)
+      const vb = sortValue(b)
+      const order = va < vb ? -1 : va > vb ? 1 : a.habit.name.localeCompare(b.habit.name)
+      return sortDir === 'asc' ? order : -order
+    })
+
+  const history = withStats
+    .filter((x) => !x.habit.active)
+    .sort((a, b) => (b.habit.deactivated_at ?? '').localeCompare(a.habit.deactivated_at ?? ''))
+
+  const doneCount = active.filter((x) => x.count >= x.habit.times_per_day).length
+
+  return (
+    <main>
+      <header className="top">
+        <div>
+          <h1>Daily Habits</h1>
+          <p className="subtitle">Signed in as {session.user.email}</p>
+        </div>
+        <button type="button" className="quiet" onClick={signOut}>
+          Sign out
+        </button>
+      </header>
+
+      <div className="day-bar card">
+        <button
+          type="button"
+          className="quiet round"
+          onClick={() => setDaysBack((n) => Math.min(n + 1, MAX_DAYS_BACK))}
+          disabled={daysBack >= MAX_DAYS_BACK}
+          aria-label="Previous day"
+        >
+          ‹
+        </button>
+        <div className="day-text">
+          <strong>{dayLabel(viewDay, today)}</strong>
+          <span className="muted small">
+            {daysBack === 0 ? shortDate(viewDay, { weekday: 'long' }) : 'Fixing an earlier day'}
+            {active.length > 0 && ` · ${doneCount} of ${active.length} done`}
+          </span>
+        </div>
+        <button
+          type="button"
+          className="quiet round"
+          onClick={() => setDaysBack((n) => Math.max(n - 1, 0))}
+          disabled={daysBack === 0}
+          aria-label="Next day"
+        >
+          ›
+        </button>
+      </div>
+
+      <section>
+        <div className="section-head">
+          <h2>Active habits</h2>
+          {!adding && (
+            <button type="button" onClick={() => setAdding(true)}>
+              + Add habit
+            </button>
+          )}
+        </div>
+
+        {adding && (
+          <div className="card">
+            <HabitForm saveLabel="Add habit" onSave={addHabit} onCancel={() => setAdding(false)} />
+          </div>
+        )}
+
+        {active.length > 1 && (
+          <div className="toolbar">
+            <label>
+              Sort by
+              <select value={sortBy} onChange={(e) => setSortBy(e.target.value)}>
+                {SORTS.map((s) => (
+                  <option key={s.key} value={s.key}>
+                    {s.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button
+              type="button"
+              className="quiet"
+              onClick={() => setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
+              aria-label={sortDir === 'asc' ? 'Sorted low to high' : 'Sorted high to low'}
+            >
+              {sortDir === 'asc' ? '↑ Low to high' : '↓ High to low'}
+            </button>
+          </div>
+        )}
+
+        {active.length > 0 && (
+          <div className="toolbar">
+            <label>
+              Percent counts
+              <select value={windowKey} onChange={(e) => setWindowKey(e.target.value)}>
+                {WINDOWS.map((w) => (
+                  <option key={w.key} value={w.key}>
+                    {w.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+        )}
+
+        {loading ? (
+          <p className="empty">Loading…</p>
+        ) : active.length === 0 ? (
+          <p className="empty">
+            No habits yet. Tap <strong>+ Add habit</strong> to start with one small thing.
+          </p>
+        ) : (
+          <ul className="habit-list">
+            {active.map(({ habit, stats, count }) => (
+              <HabitRow
+                key={habit.id}
+                habit={habit}
+                count={count}
+                stats={stats}
+                windowLabel={windowLabel}
+                notStarted={viewDay < habit.start_day}
+                onSetCount={(n) => setCount(habit, viewDay, n)}
+                onEdit={(changes) => updateHabit(habit.id, changes)}
+                onRemove={() => stopTracking(habit)}
+              />
+            ))}
+          </ul>
+        )}
+      </section>
+
+      {message && <p className="error">{message}</p>}
+
+      {history.length > 0 && (
+        <section>
+          <h2>History</h2>
+          <p className="muted small">
+            Habits you stopped tracking. Their check-offs are kept, and you can start
+            tracking them again at any time.
+          </p>
+          <ul className="habit-list">
+            {history.map(({ habit, stats }) => (
+              <li key={habit.id} className="card habit past">
+                <div className="habit-top">
+                  <div>
+                    <strong className="habit-name">{habit.name}</strong>
+                    <div className="muted small">
+                      {habit.times_per_day === 1 ? 'Once a day' : `${habit.times_per_day} times a day`}
+                      {' · '}
+                      {shortDate(habit.start_day)} to{' '}
+                      {shortDate(stoppedDay(habit, today))}
+                    </div>
+                  </div>
+                  <Percent stats={stats} windowLabel="While tracked" />
+                </div>
+                <div className="row-actions">
+                  <button type="button" onClick={() => startTracking(habit)}>
+                    Track again
+                  </button>
+                  <button type="button" className="link danger" onClick={() => deleteForever(habit)}>
+                    Delete for good
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      <ShareApp />
+    </main>
+  )
+}

@@ -1,0 +1,7 @@
+# Tells Netlify how to build the Daily Habits app from the code on GitHub.
+[build]
+  command = "npm run build"
+  publish = "dist"
+
+[build.environment]
+  NODE_VERSION = "24"

@@ -1,0 +1,45 @@
+/* Colors and fonts used across the whole app. */
+:root {
+  --text: #2c3440;
+  --muted: #6c7682;
+  --bg: #f7f8fa;
+  --card: #ffffff;
+  --border: #dfe3e8;
+  --accent: #2f5d7c;
+  --accent-text: #ffffff;
+  --accent-soft: #e4eef5;
+  --good: #2f7a52;
+  --danger: #b3412e;
+
+  font: 17px/1.5 system-ui, 'Segoe UI', Roboto, sans-serif;
+  color: var(--text);
+  background: var(--bg);
+  color-scheme: light dark;
+}
+
+/* Darker colors when the phone or computer is in dark mode. */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --text: #e6e9ed;
+    --muted: #9aa3ad;
+    --bg: #15181c;
+    --card: #1f2329;
+    --border: #343a42;
+    --accent: #7fb0d4;
+    --accent-text: #0e1a24;
+    --accent-soft: #22323f;
+    --good: #6cc495;
+    --danger: #ec8a77;
+  }
+}
+
+body {
+  margin: 0;
+}
+
+h1,
+h2 {
+  font-family: Georgia, 'Times New Roman', serif;
+  font-weight: 600;
+  margin: 0;
+}
