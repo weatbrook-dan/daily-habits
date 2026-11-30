@@ -148,10 +148,14 @@ export default function Habits({ session }) {
 
   // Moves a habit one place up (-1) or down (+1) in "My order", then saves
   // the new numbers 1, 2, 3... for any habits whose place changed.
+  // It swaps places with the next habit in the same group (still to do, or
+  // finished), so finished habits dropping to the bottom never changes My order.
   async function moveHabit(habit, step) {
-    const order = active.map((x) => x.habit)
+    const order = sorted.map((x) => x.habit)
+    const group = finished(sorted.find((x) => x.habit.id === habit.id))
     const from = order.findIndex((h) => h.id === habit.id)
-    const to = from + step
+    let to = from + step
+    while (to >= 0 && to < order.length && finished(sorted[to]) !== group) to += step
     if (from < 0 || to < 0 || to >= order.length) return
     ;[order[from], order[to]] = [order[to], order[from]]
 
@@ -230,7 +234,7 @@ export default function Habits({ session }) {
     start: (x) => x.habit.start_day,
   }[sortBy] ?? ((x) => x.habit.name.toLowerCase())
 
-  const active = withStats
+  const sorted = withStats
     .filter((x) => x.habit.active)
     .sort((a, b) => {
       const va = sortValue(a)
@@ -240,11 +244,18 @@ export default function Habits({ session }) {
       return sortDir === 'asc' || isCustom ? order : -order
     })
 
+  // Habits still to do come first; ones finished for the day drop to the bottom
+  // (each group keeps the chosen sort). A habit that hadn't started yet on the
+  // day you're looking at has nothing to do, so it goes with the finished ones.
+  const finished = (x) => x.count >= x.habit.times_per_day || viewDay < x.habit.start_day
+  const active = [...sorted.filter((x) => !finished(x)), ...sorted.filter(finished)]
+
   const history = withStats
     .filter((x) => !x.habit.active)
     .sort((a, b) => (b.habit.deactivated_at ?? '').localeCompare(a.habit.deactivated_at ?? ''))
 
   const doneCount = active.filter((x) => x.count >= x.habit.times_per_day).length
+  const todoCount = active.filter((x) => !finished(x)).length
 
   return (
     <main>
@@ -370,8 +381,13 @@ export default function Habits({ session }) {
                 onMove={
                   isCustom && active.length > 1
                     ? {
-                        up: index > 0 ? () => moveHabit(habit, -1) : null,
-                        down: index < active.length - 1 ? () => moveHabit(habit, 1) : null,
+                        // Arrows move within the habit's own group (to do, or finished).
+                        up:
+                          index > 0 && index !== todoCount ? () => moveHabit(habit, -1) : null,
+                        down:
+                          index < active.length - 1 && index !== todoCount - 1
+                            ? () => moveHabit(habit, 1)
+                            : null,
                       }
                     : null
                 }
