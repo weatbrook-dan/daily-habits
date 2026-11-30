@@ -2,7 +2,8 @@ import { useState } from 'react'
 import HabitForm from './HabitForm'
 
 // One habit in the active list: its name, today's check-off, and its percentage.
-export default function HabitRow({ habit, count, stats, windowLabel, notStarted, onSetCount, onEdit, onRemove }) {
+// onMove (only in "My order"): { up, down }, each a function or null at the top/bottom.
+export default function HabitRow({ habit, count, stats, windowLabel, notStarted, onSetCount, onEdit, onRemove, onMove }) {
   const [editing, setEditing] = useState(false)
   const times = habit.times_per_day
   const done = count >= times
@@ -84,6 +85,28 @@ export default function HabitRow({ habit, count, stats, windowLabel, notStarted,
         <button type="button" className="link" onClick={onRemove}>
           Stop tracking
         </button>
+        {onMove && (
+          <div className="move">
+            <button
+              type="button"
+              className="quiet small-round"
+              onClick={onMove.up}
+              disabled={!onMove.up}
+              aria-label={`Move ${habit.name} up`}
+            >
+              ▲
+            </button>
+            <button
+              type="button"
+              className="quiet small-round"
+              onClick={onMove.down}
+              disabled={!onMove.down}
+              aria-label={`Move ${habit.name} down`}
+            >
+              ▼
+            </button>
+          </div>
+        )}
       </div>
     </li>
   )

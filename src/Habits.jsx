@@ -8,6 +8,7 @@ import ShareApp from './ShareApp'
 
 // The ways the active list can be sorted.
 const SORTS = [
+  { key: 'custom', label: 'My order' },
   { key: 'name', label: 'Name' },
   { key: 'times', label: 'Times per day' },
   { key: 'progress', label: 'Progress that day' },
@@ -36,7 +37,7 @@ export default function Habits({ session }) {
   const [message, setMessage] = useState('')
   const [today, setToday] = useState(todayKey())
   const [daysBack, setDaysBack] = useState(0)
-  const [sortBy, setSortBy] = useSaved('habits.sortBy', 'name')
+  const [sortBy, setSortBy] = useSaved('habits.sortBy', 'custom')
   const [sortDir, setSortDir] = useSaved('habits.sortDir', 'asc')
   const [windowKey, setWindowKey] = useSaved('habits.window', '7')
   const [adding, setAdding] = useState(false)
@@ -101,10 +102,13 @@ export default function Habits({ session }) {
   const viewDay = addDays(today, -daysBack)
   const windowLabel = WINDOWS.find((w) => w.key === windowKey)?.label ?? ''
 
+  // New and re-activated habits go to the bottom of "My order".
+  const nextPosition = () => Math.max(0, ...habits.map((h) => h.position ?? 0)) + 1
+
   async function addHabit({ name, times_per_day }) {
     const { data, error } = await supabase
       .from('habits')
-      .insert({ name, times_per_day, start_day: today })
+      .insert({ name, times_per_day, start_day: today, position: nextPosition() })
       .select()
       .single()
     if (error) return error.message
@@ -134,8 +138,43 @@ export default function Habits({ session }) {
   }
 
   async function startTracking(habit) {
-    const problem = await updateHabit(habit.id, { active: true, deactivated_at: null })
+    const problem = await updateHabit(habit.id, {
+      active: true,
+      deactivated_at: null,
+      position: nextPosition(),
+    })
     setMessage(problem)
+  }
+
+  // Moves a habit one place up (-1) or down (+1) in "My order", then saves
+  // the new numbers 1, 2, 3... for any habits whose place changed.
+  async function moveHabit(habit, step) {
+    const order = active.map((x) => x.habit)
+    const from = order.findIndex((h) => h.id === habit.id)
+    const to = from + step
+    if (from < 0 || to < 0 || to >= order.length) return
+    ;[order[from], order[to]] = [order[to], order[from]]
+
+    const changes = order
+      .map((h, i) => ({ id: h.id, position: i + 1, before: h.position }))
+      .filter((c) => c.position !== c.before)
+    if (changes.length === 0) return
+
+    const before = habits
+    const newPosition = Object.fromEntries(changes.map((c) => [c.id, c.position]))
+    setHabits((list) =>
+      list.map((h) => (h.id in newPosition ? { ...h, position: newPosition[h.id] } : h)),
+    )
+    const results = await Promise.all(
+      changes.map((c) => supabase.from('habits').update({ position: c.position }).eq('id', c.id)),
+    )
+    const failed = results.find((r) => r.error)
+    if (failed) {
+      setHabits(before)
+      setMessage(`Couldn't save the new order: ${failed.error.message}`)
+    } else {
+      setMessage('')
+    }
   }
 
   async function deleteForever(habit) {
@@ -181,7 +220,9 @@ export default function Habits({ session }) {
     return { habit, stats, count }
   })
 
+  const isCustom = sortBy === 'custom'
   const sortValue = {
+    custom: (x) => x.habit.position ?? 0,
     name: (x) => x.habit.name.toLowerCase(),
     times: (x) => x.habit.times_per_day,
     progress: (x) => Math.min(x.count, x.habit.times_per_day) / x.habit.times_per_day,
@@ -195,7 +236,8 @@ export default function Habits({ session }) {
       const va = sortValue(a)
       const vb = sortValue(b)
       const order = va < vb ? -1 : va > vb ? 1 : a.habit.name.localeCompare(b.habit.name)
-      return sortDir === 'asc' ? order : -order
+      // "My order" always runs first-to-last; the other sorts can be flipped.
+      return sortDir === 'asc' || isCustom ? order : -order
     })
 
   const history = withStats
@@ -272,15 +314,23 @@ export default function Habits({ session }) {
                 ))}
               </select>
             </label>
-            <button
-              type="button"
-              className="quiet"
-              onClick={() => setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
-              aria-label={sortDir === 'asc' ? 'Sorted low to high' : 'Sorted high to low'}
-            >
-              {sortDir === 'asc' ? '↑ Low to high' : '↓ High to low'}
-            </button>
+            {!isCustom && (
+              <button
+                type="button"
+                className="quiet"
+                onClick={() => setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
+                aria-label={sortDir === 'asc' ? 'Sorted low to high' : 'Sorted high to low'}
+              >
+                {sortDir === 'asc' ? '↑ Low to high' : '↓ High to low'}
+              </button>
+            )}
           </div>
+        )}
+
+        {isCustom && active.length > 1 && (
+          <p className="muted small hint-line">
+            Use the ▲ ▼ arrows on each habit to put them in the order you do them.
+          </p>
         )}
 
         {active.length > 0 && (
@@ -306,7 +356,7 @@ export default function Habits({ session }) {
           </p>
         ) : (
           <ul className="habit-list">
-            {active.map(({ habit, stats, count }) => (
+            {active.map(({ habit, stats, count }, index) => (
               <HabitRow
                 key={habit.id}
                 habit={habit}
@@ -317,6 +367,14 @@ export default function Habits({ session }) {
                 onSetCount={(n) => setCount(habit, viewDay, n)}
                 onEdit={(changes) => updateHabit(habit.id, changes)}
                 onRemove={() => stopTracking(habit)}
+                onMove={
+                  isCustom && active.length > 1
+                    ? {
+                        up: index > 0 ? () => moveHabit(habit, -1) : null,
+                        down: index < active.length - 1 ? () => moveHabit(habit, 1) : null,
+                      }
+                    : null
+                }
               />
             ))}
           </ul>
