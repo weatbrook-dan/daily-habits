@@ -1,12 +1,39 @@
 import { useState } from 'react'
+import { amountText, readAmount } from './amounts'
+import { shortDate } from './dates'
+import AmountHistory from './AmountHistory'
 import HabitForm from './HabitForm'
 
 // One habit in the active list: its name, today's check-off, and its percentage.
 // onMove (only in "My order"): { up, down }, each a function or null at the top/bottom.
-export default function HabitRow({ habit, count, stats, windowLabel, notStarted, onSetCount, onEdit, onRemove, onMove }) {
+// onSave(count, amount) saves the check-off. amount is what's saved for this day (or null),
+// and runs are the amounts logged up to this day (see amountRuns).
+export default function HabitRow({
+  habit, count, amount, runs, viewDay, stats, windowLabel, notStarted, onSave, onEdit, onRemove, onMove,
+}) {
   const [editing, setEditing] = useState(false)
+  const [amountBox, setAmountBox] = useState(amount === null ? '' : String(amount))
+  const [amountError, setAmountError] = useState('')
   const times = habit.times_per_day
   const done = count >= times
+  const unit = habit.amount_unit
+  const typed = readAmount(amountBox)
+  const unsaved = count > 0 && (typed.error || typed.amount !== amount)
+  const lastRun = runs[0]
+
+  // The button spells out the amount, so you can see exactly what gets logged.
+  const buttonAmount = habit.track_amount ? (done ? amount : typed.amount) : null
+  const doneLabel =
+    (done ? '✓ Done' : 'Mark done') +
+    (buttonAmount == null ? '' : `: ${amountText(buttonAmount, unit)}`)
+
+  // Checks off (or undoes) and saves whatever is in the amount box with it.
+  function setCount(wanted) {
+    if (!habit.track_amount) return onSave(wanted, amount)
+    if (wanted > 0 && typed.error) return setAmountError(typed.error)
+    setAmountError('')
+    onSave(wanted, typed.amount ?? null)
+  }
 
   if (editing) {
     return (
@@ -36,23 +63,71 @@ export default function HabitRow({ habit, count, stats, windowLabel, notStarted,
         <Percent stats={stats} windowLabel={windowLabel} />
       </div>
 
+      {habit.track_amount && !notStarted && (
+        <div className="amount">
+          <label>
+            {times === 1 ? 'Amount' : 'Amount each time'}
+            <div className="inline">
+              <input
+                type="text"
+                inputMode="decimal"
+                autoComplete="off"
+                className="amount-input"
+                value={amountBox}
+                onChange={(e) => {
+                  setAmountBox(e.target.value)
+                  setAmountError('')
+                }}
+                aria-label={`Amount for ${habit.name}`}
+              />
+              {unit && <span>{unit}</span>}
+              {unsaved && (
+                <button type="button" onClick={() => setCount(count)}>
+                  Save amount
+                </button>
+              )}
+              {count === 0 && !amountBox && lastRun && (
+                <button
+                  type="button"
+                  className="quiet"
+                  onClick={() => setAmountBox(String(lastRun.amount))}
+                >
+                  Use {amountText(lastRun.amount, unit)}
+                </button>
+              )}
+            </div>
+          </label>
+          {amountError && <p className="error small">{amountError}</p>}
+          {count > 0 && amount === null && (
+            <p className="muted small">No amount logged for this day.</p>
+          )}
+          {lastRun && (
+            <p className="muted small">
+              {lastRun.to === viewDay ? 'Logged' : `Last logged ${shortDate(lastRun.to)}`}:{' '}
+              <strong>{amountText(lastRun.amount, unit)}</strong>
+              {lastRun.days === 1 ? ', day 1 at this amount' : `, ${lastRun.days} days in a row`}
+            </p>
+          )}
+        </div>
+      )}
+
       {notStarted ? (
         <p className="muted small">This habit started after this day.</p>
       ) : times === 1 ? (
         <button
           type="button"
           className={`check${done ? ' checked' : ''}`}
-          onClick={() => onSetCount(done ? 0 : 1)}
+          onClick={() => setCount(done ? 0 : 1)}
           aria-pressed={done}
         >
-          {done ? '✓ Done' : 'Mark done'}
+          {doneLabel}
         </button>
       ) : (
         <div className="counter">
           <button
             type="button"
             className="quiet round"
-            onClick={() => onSetCount(count - 1)}
+            onClick={() => setCount(count - 1)}
             disabled={count <= 0}
             aria-label={`One less for ${habit.name}`}
           >
@@ -69,7 +144,7 @@ export default function HabitRow({ habit, count, stats, windowLabel, notStarted,
           <button
             type="button"
             className="round"
-            onClick={() => onSetCount(count + 1)}
+            onClick={() => setCount(count + 1)}
             disabled={count >= times}
             aria-label={`One more for ${habit.name}`}
           >
@@ -77,6 +152,8 @@ export default function HabitRow({ habit, count, stats, windowLabel, notStarted,
           </button>
         </div>
       )}
+
+      {habit.track_amount && <AmountHistory runs={runs} unit={unit} />}
 
       <div className="row-actions">
         <button type="button" className="link" onClick={() => setEditing(true)}>

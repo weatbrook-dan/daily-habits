@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { supabase } from './supabase'
 import { addDays, dayKey, dayLabel, shortDate, todayKey } from './dates'
 import { WINDOWS, checkKey, habitStats } from './stats'
+import { amountRuns } from './amounts'
+import AmountHistory from './AmountHistory'
 import HabitForm from './HabitForm'
 import HabitRow, { Percent } from './HabitRow'
 import ShareApp from './ShareApp'
@@ -33,6 +35,8 @@ function useSaved(name, initial) {
 export default function Habits({ session }) {
   const [habits, setHabits] = useState([])
   const [checks, setChecks] = useState({})
+  // Logged amounts, looked up the same way as checks (only days that have one).
+  const [amounts, setAmounts] = useState({})
   const [loading, setLoading] = useState(true)
   const [message, setMessage] = useState('')
   const [today, setToday] = useState(todayKey())
@@ -74,10 +78,11 @@ export default function Habits({ session }) {
 
       // The database hands back at most 1000 check-offs at a time, so ask in pages.
       const found = {}
+      const foundAmounts = {}
       for (let from = 0; ; from += 1000) {
         const { data, error: checkError } = await supabase
           .from('habit_checks')
-          .select('habit_id, day, count')
+          .select('habit_id, day, count, amount')
           .order('habit_id')
           .order('day')
           .range(from, from + 999)
@@ -86,11 +91,15 @@ export default function Habits({ session }) {
           setMessage(checkError.message)
           break
         }
-        for (const c of data) found[checkKey(c.habit_id, c.day)] = c.count
+        for (const c of data) {
+          found[checkKey(c.habit_id, c.day)] = c.count
+          if (c.amount !== null) foundAmounts[checkKey(c.habit_id, c.day)] = Number(c.amount)
+        }
         if (data.length < 1000) break
       }
       setHabits(rows)
       setChecks(found)
+      setAmounts(foundAmounts)
       setLoading(false)
     }
     load()
@@ -105,10 +114,10 @@ export default function Habits({ session }) {
   // New and re-activated habits go to the bottom of "My order".
   const nextPosition = () => Math.max(0, ...habits.map((h) => h.position ?? 0)) + 1
 
-  async function addHabit({ name, times_per_day }) {
+  async function addHabit(details) {
     const { data, error } = await supabase
       .from('habits')
-      .insert({ name, times_per_day, start_day: today, position: nextPosition() })
+      .insert({ ...details, start_day: today, position: nextPosition() })
       .select()
       .single()
     if (error) return error.message
@@ -192,21 +201,28 @@ export default function Habits({ session }) {
     setMessage('')
   }
 
-  function setCount(habit, day, wanted) {
+  // Saves how many times a habit was done that day, and its amount (null for none).
+  function saveCheck(habit, day, wanted, wantedAmount) {
     const count = Math.max(0, Math.min(wanted, habit.times_per_day))
+    const amount = count === 0 ? null : wantedAmount // not done means nothing was taken
     const key = checkKey(habit.id, day)
-    const before = checks[key] ?? 0
+    const before = { count: checks[key] ?? 0, amount: amounts[key] ?? null }
+    const show = (c) => {
+      setChecks((all) => ({ ...all, [key]: c.count }))
+      setAmounts((all) => ({ ...all, [key]: c.amount }))
+    }
     // Show the change right away, then save it.
-    setChecks((all) => ({ ...all, [key]: count }))
-    latest.current[key] = count
+    const change = { count, amount }
+    show(change)
+    latest.current[key] = change
     const previous = saveQueue.current[key] ?? Promise.resolve()
     saveQueue.current[key] = previous.then(async () => {
-      if (latest.current[key] !== count) return // a newer tap will save instead
+      if (latest.current[key] !== change) return // a newer tap will save instead
       const { error } = await supabase
         .from('habit_checks')
-        .upsert({ habit_id: habit.id, day, count, updated_at: new Date().toISOString() })
-      if (error && latest.current[key] === count) {
-        setChecks((all) => ({ ...all, [key]: before }))
+        .upsert({ habit_id: habit.id, day, count, amount, updated_at: new Date().toISOString() })
+      if (error && latest.current[key] === change) {
+        show(before)
         setMessage(`Couldn't save that check-off: ${error.message}`)
       }
     })
@@ -369,13 +385,17 @@ export default function Habits({ session }) {
           <ul className="habit-list">
             {active.map(({ habit, stats, count }, index) => (
               <HabitRow
-                key={habit.id}
+                // Including the day starts the amount box fresh on each day.
+                key={checkKey(habit.id, viewDay)}
                 habit={habit}
                 count={count}
+                amount={amounts[checkKey(habit.id, viewDay)] ?? null}
+                runs={habit.track_amount ? amountRuns(habit.id, amounts, viewDay) : []}
+                viewDay={viewDay}
                 stats={stats}
                 windowLabel={windowLabel}
                 notStarted={viewDay < habit.start_day}
-                onSetCount={(n) => setCount(habit, viewDay, n)}
+                onSave={(n, amount) => saveCheck(habit, viewDay, n, amount)}
                 onEdit={(changes) => updateHabit(habit.id, changes)}
                 onRemove={() => stopTracking(habit)}
                 onMove={
@@ -421,6 +441,12 @@ export default function Habits({ session }) {
                   </div>
                   <Percent stats={stats} windowLabel="While tracked" />
                 </div>
+                {habit.track_amount && (
+                  <AmountHistory
+                    runs={amountRuns(habit.id, amounts, today)}
+                    unit={habit.amount_unit}
+                  />
+                )}
                 <div className="row-actions">
                   <button type="button" onClick={() => startTracking(habit)}>
                     Track again

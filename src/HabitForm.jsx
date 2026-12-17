@@ -1,10 +1,12 @@
 import { useState } from 'react'
 
 // The form for adding a new habit or changing an existing one.
-// onSave({ name, times_per_day }) should return '' on success or an error message.
+// onSave({ name, times_per_day, track_amount, amount_unit }) should return '' on success or an error message.
 export default function HabitForm({ habit, onSave, onCancel, saveLabel = 'Save' }) {
   const [name, setName] = useState(habit?.name ?? '')
   const [times, setTimes] = useState(String(habit?.times_per_day ?? 1))
+  const [trackAmount, setTrackAmount] = useState(habit?.track_amount ?? false)
+  const [unit, setUnit] = useState(habit?.amount_unit ?? '')
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
 
@@ -18,7 +20,12 @@ export default function HabitForm({ habit, onSave, onCancel, saveLabel = 'Save' 
     }
     setBusy(true)
     setMessage('')
-    const problem = await onSave({ name: cleanName, times_per_day: count })
+    const problem = await onSave({
+      name: cleanName,
+      times_per_day: count,
+      track_amount: trackAmount,
+      amount_unit: unit.trim(),
+    })
     setBusy(false)
     if (problem) {
       setMessage(problem)
@@ -26,6 +33,8 @@ export default function HabitForm({ habit, onSave, onCancel, saveLabel = 'Save' 
       // Clear the form after adding, ready for the next habit.
       setName('')
       setTimes('1')
+      setTrackAmount(false)
+      setUnit('')
     }
   }
 
@@ -58,6 +67,26 @@ export default function HabitForm({ habit, onSave, onCancel, saveLabel = 'Save' 
           <span className="hint">1 for once a day, 4 for something like medicine 4 times a day</span>
         </div>
       </label>
+      <label className="checkbox">
+        <input
+          type="checkbox"
+          checked={trackAmount}
+          onChange={(e) => setTrackAmount(e.target.checked)}
+        />
+        Log an amount
+      </label>
+      {trackAmount && (
+        <label>
+          Measured in (optional)
+          <input
+            value={unit}
+            onChange={(e) => setUnit(e.target.value)}
+            placeholder="e.g. units, mg, minutes"
+            maxLength={20}
+            autoCapitalize="none"
+          />
+        </label>
+      )}
       <div className="inline">
         <button type="submit" disabled={busy}>
           {busy ? 'Saving…' : saveLabel}
